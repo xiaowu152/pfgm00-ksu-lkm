@@ -36,7 +36,10 @@ jobs:
           echo "=== integrate KernelSU-Next legacy as module ==="
           curl -LSs https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh -o /tmp/ksun-setup.sh
           sh /tmp/ksun-setup.sh legacy
+          ln -sfn KernelSU-Next/kernel drivers/kernelsu 2>/dev/null || true
           ls -l drivers/kernelsu
+          echo "=== compat fix: preempt_enable_no_resched_notrace undefined for MODULE on 4.14 ==="
+          grep -rl preempt_enable_no_resched_notrace KernelSU-Next/kernel | xargs -r sed -i 's/preempt_enable_no_resched_notrace/preempt_enable_notrace/g'
           (cd KernelSU-Next && git log -1 --oneline && git rev-list --count HEAD)
           printf 'CONFIG_KSU=m\nCONFIG_KSU_KPROBES_HOOK=y\n' >> arch/arm64/configs/PFGM00_defconfig
           tail -3 arch/arm64/configs/PFGM00_defconfig
