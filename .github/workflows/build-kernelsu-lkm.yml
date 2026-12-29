@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -13,8 +16,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Build (all steps logged to ci.log)
         run: |
+          set -euxo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/ci.log") 2>&1
+          echo "=== start $(date -u) ==="
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev libncurses-dev \
@@ -22,54 +28,50 @@ jobs:
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
           df -h
 
-      - name: Fetch PFGM00 kernel source (4.14.186)
-        run: |
+          echo "=== clone kernel ==="
           git clone --depth 1 https://github.com/Asgore-Dreemur/kernel_oppo_mt6833.git kernel
           cd kernel
           git log -1 --oneline
-          head -4 Makefile
-          ls arch/arm64/configs/PFGM00_defconfig
 
-      - name: Integrate latest KernelSU (main) as module
-        run: |
-          cd kernel
-          git clone https://github.com/tiann/KernelSU KernelSU
+          echo "=== integrate KernelSU main as module ==="
+          git clone --filter=blob:none https://github.com/tiann/KernelSU KernelSU
           sh KernelSU/kernel/setup.sh main
           echo 'CONFIG_KSU=m' >> arch/arm64/configs/PFGM00_defconfig
           tail -3 arch/arm64/configs/PFGM00_defconfig
           ls -l drivers/kernelsu
 
-      - name: Fetch AOSP clang r383902 (11.0.1, same as stock kernel)
-        run: |
+          echo "=== fix clang toolchain flags ==="
+          sed -i 's/-Werror-implicit-function-declaration/-Werror=implicit-function-declaration/g' Makefile
+          sed -i 's|GCC_TOOLCHAIN_DIR := $(dir $(shell which $(CROSS_COMPILE)elfedit))|GCC_TOOLCHAIN_DIR := $(dir $(shell which $(CROSS_COMPILE)elfedit))$(CROSS_COMPILE)|' Makefile
+          grep -n 'GCC_TOOLCHAIN_DIR\|implicit-function' Makefile | head
+
+          echo "=== fetch clang r383902 ==="
+          cd "$GITHUB_WORKSPACE"
           git clone --depth 1 -b lineage-20 --single-branch \
             https://github.com/Jacksonzwang/android_prebuilts_clang_kernel_linux-x86_clang-r383902.git clang
           ./clang/bin/clang --version | head -2
 
-      - name: Build kernel + kernelsu.ko
-        run: |
-          set -o pipefail
-          cd kernel
+          echo "=== build ==="
+          cd "$GITHUB_WORKSPACE/kernel"
           export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/clang/lib64:${LD_LIBRARY_PATH:-}"
           MAKEARGS="ARCH=arm64 SUBARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error"
-          make O=out $MAKEARGS PFGM00_defconfig 2>&1 | tee defconfig.log
-          make O=out -j"$(nproc)" $MAKEARGS Image modules 2>&1 | tee build.log
+          make O=out $MAKEARGS PFGM00_defconfig
+          grep -E '^CONFIG_(KSU|EXT4_FS|KPROBES|MODVERSIONS|MODULE_SIG_FORCE)=' out/.config
+          make O=out -j"$(nproc)" $MAKEARGS Image modules
+          echo "=== build done $(date -u) ==="
 
-      - name: Collect artifacts
+      - name: Collect and publish
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p artifacts
           cp kernel/out/drivers/kernelsu/kernelsu.ko artifacts/ksu.ko 2>/dev/null || true
           cp kernel/out/drivers/kernelsu/kernelsu.o artifacts/kernelsu.o 2>/dev/null || true
           cp kernel/out/Module.symvers artifacts/ 2>/dev/null || true
-          cp kernel/build.log kernel/defconfig.log artifacts/ 2>/dev/null || true
+          cp kernel/out/drivers/kernelsu/modules.order artifacts/ 2>/dev/null || true
+          cp ci.log artifacts/ci.log 2>/dev/null || true
           ls -la artifacts
-
-      - name: Publish to release (latest)
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
           gh release view latest >/dev/null 2>&1 || gh release create latest --title "latest" --notes "auto build"
           gh release upload latest artifacts/* --clobber
-          echo "https://github.com/${{ github.repository }}/releases/download/latest/ksu.ko"
