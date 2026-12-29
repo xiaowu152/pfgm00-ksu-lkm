@@ -33,28 +33,13 @@ jobs:
           cd kernel
           git log -1 --oneline
 
-          echo "=== integrate KernelSU main as module ==="
-          git clone --filter=blob:none https://github.com/tiann/KernelSU KernelSU
-          sh KernelSU/kernel/setup.sh main
-          echo 'CONFIG_KSU=m' >> arch/arm64/configs/PFGM00_defconfig
-          tail -3 arch/arm64/configs/PFGM00_defconfig
+          echo "=== integrate KernelSU-Next legacy as module ==="
+          curl -LSs https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh -o /tmp/ksun-setup.sh
+          sh /tmp/ksun-setup.sh legacy
           ls -l drivers/kernelsu
-
-          echo "=== compat patches for 4.14 ==="
-          python3 - <<'PY'
-          p='KernelSU/kernel/hook/syscall_hook.h'
-          s=open(p).read()
-          a='#elif defined(__riscv)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n#endif'
-          b='#elif defined(__riscv)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n#elif defined(__aarch64__)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n#endif'
-          assert a in s, 'syscall_hook.h pattern not found'
-          open(p,'w').write(s.replace(a,b))
-          p='KernelSU/kernel/core/init.c'
-          s=open(p).read()
-          a='#else\nMODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);\n#endif'
-          b='#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\nMODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);\n#endif'
-          assert a in s, 'init.c pattern not found'
-          open(p,'w').write(s.replace(a,b))
-          PY
+          (cd KernelSU-Next && git log -1 --oneline && git rev-list --count HEAD)
+          printf 'CONFIG_KSU=m\nCONFIG_KSU_KPROBES_HOOK=y\n' >> arch/arm64/configs/PFGM00_defconfig
+          tail -3 arch/arm64/configs/PFGM00_defconfig
 
           echo "=== fix clang toolchain flags ==="
           sed -i 's/-Werror-implicit-function-declaration/-Werror=implicit-function-declaration/g' Makefile
@@ -74,16 +59,11 @@ jobs:
 
           echo "=== defconfig ==="
           make O=out $MAKEARGS PFGM00_defconfig
-          grep -E '^CONFIG_(KSU|EXT4_FS|KPROBES|MODVERSIONS|MODULE_SIG_FORCE)=' out/.config
+          grep -E '^CONFIG_(KSU|KSU_KPROBES_HOOK|EXT4_FS|KPROBES|MODVERSIONS|MODULE_SIG_FORCE)=' out/.config
 
-          echo "=== fast check: compile only drivers/kernelsu ==="
-          make O=out $MAKEARGS -j"$(nproc)" modules_prepare
-          make O=out $MAKEARGS -j"$(nproc)" M=drivers/kernelsu modules
-          ls -l out/drivers/kernelsu/ 2>/dev/null || true
-          ls -l drivers/kernelsu/kernelsu.ko 2>/dev/null || true
-
-          echo "=== full build: Image + modules (incl. Module.symvers) ==="
+          echo "=== full build: Image + modules (incl. Module.symvers and kernelsu.ko) ==="
           make O=out -j"$(nproc)" $MAKEARGS Image modules
+          ls -l out/drivers/kernelsu/kernelsu.ko
           echo "=== build done $(date -u) ==="
 
       - name: Collect and publish
@@ -93,7 +73,6 @@ jobs:
         run: |
           mkdir -p artifacts
           cp kernel/out/drivers/kernelsu/kernelsu.ko artifacts/ksu.ko 2>/dev/null || true
-          cp kernel/drivers/kernelsu/kernelsu.ko artifacts/ksu_external.ko 2>/dev/null || true
           cp kernel/out/Module.symvers artifacts/ 2>/dev/null || true
           cp ci.log artifacts/ci.log 2>/dev/null || true
           ls -la artifacts
