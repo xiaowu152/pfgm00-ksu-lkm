@@ -40,6 +40,22 @@ jobs:
           tail -3 arch/arm64/configs/PFGM00_defconfig
           ls -l drivers/kernelsu
 
+          echo "=== compat patches for 4.14 ==="
+          python3 - <<'PY'
+          p='KernelSU/kernel/hook/syscall_hook.h'
+          s=open(p).read()
+          a='#elif defined(__riscv)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n#endif'
+          b='#elif defined(__riscv)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n#elif defined(__aarch64__)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n#endif'
+          assert a in s, 'syscall_hook.h pattern not found'
+          open(p,'w').write(s.replace(a,b))
+          p='KernelSU/kernel/core/init.c'
+          s=open(p).read()
+          a='#else\nMODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);\n#endif'
+          b='#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\nMODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);\n#endif'
+          assert a in s, 'init.c pattern not found'
+          open(p,'w').write(s.replace(a,b))
+          PY
+
           echo "=== fix clang toolchain flags ==="
           sed -i 's/-Werror-implicit-function-declaration/-Werror=implicit-function-declaration/g' Makefile
           sed -i 's|GCC_TOOLCHAIN_DIR := $(dir $(shell which $(CROSS_COMPILE)elfedit))|GCC_TOOLCHAIN_DIR := $(dir $(shell which $(CROSS_COMPILE)elfedit))$(CROSS_COMPILE)|' Makefile
@@ -51,13 +67,22 @@ jobs:
             https://github.com/Jacksonzwang/android_prebuilts_clang_kernel_linux-x86_clang-r383902.git clang
           ./clang/bin/clang --version | head -2
 
-          echo "=== build ==="
           cd "$GITHUB_WORKSPACE/kernel"
           export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/clang/lib64:${LD_LIBRARY_PATH:-}"
           MAKEARGS="ARCH=arm64 SUBARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS=-Wno-error"
+
+          echo "=== defconfig ==="
           make O=out $MAKEARGS PFGM00_defconfig
           grep -E '^CONFIG_(KSU|EXT4_FS|KPROBES|MODVERSIONS|MODULE_SIG_FORCE)=' out/.config
+
+          echo "=== fast check: compile only drivers/kernelsu ==="
+          make O=out $MAKEARGS -j"$(nproc)" modules_prepare
+          make O=out $MAKEARGS -j"$(nproc)" M=drivers/kernelsu modules
+          ls -l out/drivers/kernelsu/ 2>/dev/null || true
+          ls -l drivers/kernelsu/kernelsu.ko 2>/dev/null || true
+
+          echo "=== full build: Image + modules (incl. Module.symvers) ==="
           make O=out -j"$(nproc)" $MAKEARGS Image modules
           echo "=== build done $(date -u) ==="
 
@@ -68,9 +93,8 @@ jobs:
         run: |
           mkdir -p artifacts
           cp kernel/out/drivers/kernelsu/kernelsu.ko artifacts/ksu.ko 2>/dev/null || true
-          cp kernel/out/drivers/kernelsu/kernelsu.o artifacts/kernelsu.o 2>/dev/null || true
+          cp kernel/drivers/kernelsu/kernelsu.ko artifacts/ksu_external.ko 2>/dev/null || true
           cp kernel/out/Module.symvers artifacts/ 2>/dev/null || true
-          cp kernel/out/drivers/kernelsu/modules.order artifacts/ 2>/dev/null || true
           cp ci.log artifacts/ci.log 2>/dev/null || true
           ls -la artifacts
           gh release view latest >/dev/null 2>&1 || gh release create latest --title "latest" --notes "auto build"
