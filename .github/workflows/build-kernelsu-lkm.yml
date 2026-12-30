@@ -39,6 +39,23 @@ jobs:
           ls -l drivers/kernelsu
           echo "=== compat fix: preempt_enable_no_resched_notrace undefined for MODULE on 4.14 ==="
           grep -rl preempt_enable_no_resched_notrace KernelSU-Next/kernel | xargs -r sed -i 's/preempt_enable_no_resched_notrace/preempt_enable_notrace/g'
+          python3 - <<'PY'
+          p='KernelSU-Next/kernel/policy/uid_policy.c'
+          s=open(p).read()
+          add='''#include <linux/version.h>
+          #include <linux/uaccess.h>
+          #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
+          typedef unsigned int __poll_t;
+          #endif
+          #ifndef EPOLLIN
+          #define EPOLLIN POLLIN
+          #endif
+          #ifndef EPOLLRDNORM
+          #define EPOLLRDNORM POLLRDNORM
+          #endif'''
+          s=s.replace('#include <linux/uaccess.h>', add, 1)
+          open(p,'w').write(s)
+          PY
           (cd KernelSU-Next && git log -1 --oneline && git rev-list --count HEAD)
           printf 'CONFIG_KSU=m\nCONFIG_KSU_KPROBES_HOOK=y\n' >> arch/arm64/configs/PFGM00_defconfig
           tail -3 arch/arm64/configs/PFGM00_defconfig
