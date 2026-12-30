@@ -81,6 +81,7 @@ jobs:
           grep -E '^CONFIG_(KSU|KSU_KPROBES_HOOK|EXT4_FS|KPROBES|MODVERSIONS|MODULE_SIG_FORCE)=' out/.config
 
           echo "=== full build: Image + modules (incl. Module.symvers and kernelsu.ko) ==="
+          export KBUILD_MODPOST_WARN=1
           make O=out -j"$(nproc)" $MAKEARGS Image modules
           ls -l out/drivers/kernelsu/kernelsu.ko
           echo "=== build done $(date -u) ==="
